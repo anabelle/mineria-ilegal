@@ -274,13 +274,18 @@ def download_osm_settlements_ports(zone: ZoneConfig) -> Path:
     """
     out_path = PROC_DIR / f"{zone.zone_id}_osm_ports.geojson"
     if out_path.exists():
-        return out_path
+        try:
+            cached_ok = json.loads(out_path.read_text(encoding="utf-8")).get("osm_ok", True)
+        except (OSError, ValueError):
+            cached_ok = False
+        if cached_ok:
+            return out_path
 
     min_lon, min_lat, max_lon, max_lat = zone.bbox_wgs84
     # Expand search slightly (+0.02 deg ~ 2 km) to catch ports right on basin borders
     s, w, n, e = min_lat - 0.02, min_lon - 0.02, max_lat + 0.02, max_lon + 0.02
     query = (
-        "[out:json][timeout:8];("
+        "[out:json][timeout:25];("
         f'node["place"~"city|town|village|hamlet|isolated_dwelling"]({s},{w},{n},{e});'
         f'node["waterway"~"dock|boatyard"]({s},{w},{n},{e});'
         f'node["amenity"~"ferry_terminal|port"]({s},{w},{n},{e});'
@@ -306,6 +311,7 @@ def download_osm_settlements_ports(zone: ZoneConfig) -> Path:
         )
 
     # 1. Try Overpass mirrors sequentially
+    osm_ok = False
     for url in OVERPASS_MIRRORS:
         try:
             req = urllib.request.Request(
@@ -324,6 +330,7 @@ def download_osm_settlements_ports(zone: ZoneConfig) -> Path:
                 name = tags.get("name") or tags.get("place") or tags.get("landuse") or "poblado_osm"
                 kind = tags.get("place") or tags.get("waterway") or tags.get("amenity") or tags.get("man_made") or tags.get("landuse") or "settlement"
                 _add_point(str(name), float(lat), float(lon), str(kind), "osm_overpass")
+            osm_ok = True
             break
         except Exception as exc:
             print(f"[geo_context] Overpass mirror {url} falló ({exc}), intentando siguiente...")
@@ -334,8 +341,10 @@ def download_osm_settlements_ports(zone: ZoneConfig) -> Path:
             _add_point(pt["name"], pt["lat"], pt["lon"], pt["kind"], "curated_fallback")
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    if not osm_ok:
+        print("[geo_context] Ningún espejo Overpass respondió; solo puntos curados (se reintentará en la próxima corrida)")
     out_path.write_text(
-        json.dumps({"type": "FeatureCollection", "features": features}, indent=2, ensure_ascii=False),
+        json.dumps({"type": "FeatureCollection", "osm_ok": osm_ok, "features": features}, indent=2, ensure_ascii=False),
         encoding="utf-8",
     )
     return out_path
